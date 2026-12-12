@@ -166,6 +166,23 @@ class Registry:
         self.revision += 1
         return new
 
+    def sync_nodes(
+        self,
+        subnet: str,
+        updates: Iterable[Tuple[str, AABB]],
+        *,
+        kind: str = "scene_node",
+        solid: bool = True,
+    ) -> List[Node]:
+        """Deterministically allocate or update node bounds for a subnet."""
+        synced: List[Node] = []
+        for name, bounds in sorted(updates, key=lambda item: item[0]):
+            if self.get(name) is not None:
+                synced.append(self.set_bounds(name, bounds))
+            else:
+                synced.append(self.allocate(name, subnet, kind=kind, bounds=bounds, solid=solid))
+        return synced
+
     # ---- integrity --------------------------------------------------------
     def _check_node(self, n: Node) -> None:
         """Field-level and uniqueness checks against current state. Raises RegistryError."""

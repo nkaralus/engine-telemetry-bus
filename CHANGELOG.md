@@ -1,9 +1,7 @@
 # Changelog
 
-## 0.1.0
-- Registry: /24 subnets in 10.0.0.0/8, lowest-free or explicit host allocation, duplicate IP and
-  duplicate (case-insensitive) name prevention, strict JSON load, atomic save, revision + fingerprint.
-- Gates: GI_1 boundary, GI_2 isolation + lexical path traversal, GI_3 AABB overlap + filesystem guard.
-- PathGuard: refuses symlinks, mountpoints, cross-device paths, hardlinked writes, root escapes,
-  and project roots that are filesystem roots, home, or system directories.
-- CLI: `python -m subnetbus`.
+## [1.1.0] - 2026-12-11
+### Added
+- Optional 3D `AABB` bounds (`z`, `d` / `depth`) in `subnetbus.geometry` with full 2D backward compatibility.
+- `Registry.sync_nodes(...)` in `subnetbus.registry` for deterministic scene-registry re-sync after commits.
+- `SubnetBusWAL` (`subnetbus.wal_bus`) and `subnetbus-mcp` (`subnetbus.mcp_server`) with SQLite WAL, `execute_batch`, and FTS5 `rag_recipes_fts`.
