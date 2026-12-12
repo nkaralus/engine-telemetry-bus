@@ -1,53 +1,73 @@
-# engine-telemetry-bus
+# engine-telemetry-bus (`subnetbus`)
 
-Give every engine resource a virtual IP. Check every AI-proposed action against that map
-**before** anything touches disk.
+Transactional SQLite WAL + Active-RAG state bus and safety gate engine (`GI_1_BOUNDARY` -> `GI_2_ISOLATION` -> `GI_3_SAFETY`) for AI-driven world and service mutations.
 
-```
-  validated task block  (subnet, target, ref, op)
-          │
-          ▼
-   ┌─ GI_1 boundary ──── does target / ref / subnet exist, and do they match?
-   ├─ GI_2 isolation ─── same subnet only? any ../ or absolute path?
-   └─ GI_3 safety ────── solid overlap? out of world? symlink / mountpoint / root drive?
-          │
-          ▼
-   Verdict(ok, revision)  ──►  harness executes  ──►  Verdict.still_valid(reg) just before commit
-```
+## 1. System Architecture
 
-Decoupled from Mule: gates take any mapping with `subnet`, `target`, `ref`.
+Every mutation flows through a single deterministic pipeline:
 
-## Quickstart
-```bash
-pip install -e ".[dev]" && pytest
-```
-```python
-from subnetbus import Registry, AABB, Action, PathGuard, check_all
-
-reg = Registry()
-reg.add_subnet("10.1.1.0/24", label="main", world=AABB(0, 0, 1000, 1000))
-reg.allocate("%Player", "10.1.1.0/24", ip="10.1.1.10", bounds=AABB(100, 100, 32, 32))
-reg.allocate("%Wall",   "10.1.1.0/24", ip="10.1.1.14", bounds=AABB(200, 100, 32, 200))
-reg.save("state_registry.json")
-
-task = {"subnet": "10.1.1.0/24", "target": "%Player", "ref": "10.1.1.10"}
-v = check_all(reg, task, Action(proposed_bounds=AABB(190, 100, 32, 32)))
-v.ok, v.failed.code      # (False, 'SOLID_OVERLAP')
+```text
+bus_inspect(subnet)
+   └─▶ OCC_LOCK (base_revision == bus_meta.revision_id)
+        └─▶ GI_1_BOUNDARY (no .. traversal, no reserved .1-.9 hosts, w/h > 0)
+             └─▶ GI_2_ISOLATION (strict /24 CIDR containment)
+                  └─▶ GI_3_SAFETY (solid AABB collision check, 1e-6 eps)
+                       └─▶ Atomic SQLite WAL COMMIT + O_NOFOLLOW world_file write
 ```
 
-## Rules
-| Rule | Where |
-|---|---|
-| /24 inside 10.0.0.0/8; hosts .1-.9 and broadcast reserved | `addressing.py` |
-| One IP per node, one name per node (case-insensitive) | `registry.py` |
-| Load is strict: no unknown keys, duplicate keys, NaN, bad IPs, overlaps | `registry.py` |
-| Touching edges are fine, any overlap above 1e-6 px is rejected | `geometry.py` |
-| Paths: ASCII, no `..`, no absolute, no drive/URI, no `.dotfiles`, no `%` | `fsguard.py` |
+- **Transactional Persistence (`subnetbus/wal_bus.py`)**: Uses SQLite `WAL` mode (`PRAGMA journal_mode=WAL;`, `PRAGMA busy_timeout=5000;`, `BEGIN IMMEDIATE`), monotonic `revision_id`, and `scene_sha256` boot drift verification.
+- **Active FTS5 RAG (`rag_recipes_fts`)**: Any gate rejection automatically rolls back the transaction and attaches `rag_remediation` (`gate`, `rule`, `fix_formula`, `golden_example`, and `computed_valid_patch` on `SOLID_OVERLAP`).
 
-## Limits you must know
-- **Advisory in time.** A gate result describes the instant it ran. Open files without following
-  symlinks and call `verdict.still_valid(reg)` right before committing.
-- **Single writer.** `save` is atomic but there is no file lock. Two processes: last write wins.
-- **Registry is not the engine.** Gates trust the registry. Re-sync it from the real scene after commits.
-- **Mountpoints.** Linux reads `/proc/self/mountinfo`. Other systems rely on `os.path.ismount` and device-id checks.
-- **Scope v1.** 2D boxes only. IPv4 /24 in 10/8 only.
+## 2. Windows 11 Setup & Installation
+
+```powershell
+cd C:\Users\Nkara\engine-telemetry-bus
+pip install -e .[dev]
+pytest
+```
+
+### Locking / Unlocking `world/` on Windows 11
+
+Use `icacls` scripts in `scripts/` to deny direct file writes to `world/` for standard worker processes while `subnetbus-mcp` retains transactional control:
+
+```powershell
+# Lock world/ against direct worker writes
+powershell -ExecutionPolicy Bypass -File .\scripts\win_lock_world.ps1
+
+# Unlock world/ (Architect override)
+powershell -ExecutionPolicy Bypass -File .\scripts\win_unlock_world.ps1
+```
+
+## 3. Antigravity & Claude Code MCP Wiring
+
+`subnetbus-mcp` is registered in `C:\Users\Nkara\.agy\mcp.json` and `C:\Users\Nkara\.gemini\antigravity-cli\mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "subnetbus-mcp": {
+      "command": "python",
+      "args": ["-m", "subnetbus.mcp_server"],
+      "cwd": "C:\\Users\\Nkara\\engine-telemetry-bus"
+    }
+  }
+}
+```
+
+## 4. MCP Tool Reference
+
+### `bus_inspect(subnet="10.1.1.0/24")`
+Returns current `revision_id`, `scene_sha256`, `drift_detected`, `next_free_ip`, `nodes`, and `recent_checkpoints`.
+
+### `bus_execute(base_revision, action)`
+Atomically validates and commits a single node upsert:
+```json
+{"base_revision": 1, "action": {"ip": "10.1.1.10", "name": "%Player", "x": 120, "y": 64, "w": 32, "h": 32, "solid": 1}}
+```
+On failure, returns `ok: false`, `failed_gate`, `code`, and `rag_remediation`.
+
+### `bus_execute_batch(base_revision, actions)`
+Atomically validates and commits a list of node upserts inside one `BEGIN IMMEDIATE` transaction, checking AABB collisions against both existing `world_nodes` and intra-batch nodes. Rolls back all nodes if any single node fails.
+
+### `bus_checkpoint(packet_id, status, summary)`
+Records a state checkpoint in `context_checkpoints` for orchestrator and human review.

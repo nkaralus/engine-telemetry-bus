@@ -16,6 +16,7 @@ dev = ["pytest"]
 
 [project.scripts]
 subnetbus = "subnetbus.__main__:main"
+subnetbus-mcp = "subnetbus.mcp_server:main"
 
 [tool.setuptools]
 packages = ["subnetbus"]

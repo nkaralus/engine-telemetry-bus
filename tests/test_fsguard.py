@@ -46,9 +46,18 @@ def test_missing_root_rejected(tmp_path):
         PathGuard(tmp_path / "nope", mountpoints=())
 
 
+def _try_symlink(src, dst):
+    try:
+        os.symlink(src, dst)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows symlink privilege (Developer Mode) not held")
+        raise
+
+
 def test_symlinks_refused_by_default(root, tmp_path):
-    os.symlink(tmp_path / "outside_target", root / "link")
-    os.symlink(root / "scenes", root / "inner_link")
+    _try_symlink(tmp_path / "outside_target", root / "link")
+    _try_symlink(root / "scenes", root / "inner_link")
     g = PathGuard(root, mountpoints=())
     assert code(g, "link", "read") == "SYMLINK"
     assert code(g, "link/file.txt", "write") == "SYMLINK"
@@ -56,10 +65,10 @@ def test_symlinks_refused_by_default(root, tmp_path):
 
 
 def test_symlink_escape_caught_even_when_symlinks_allowed(root, tmp_path):
-    os.symlink(tmp_path / "outside_target", root / "link")
+    _try_symlink(tmp_path / "outside_target", root / "link")
     g = PathGuard(root, mountpoints=(), allow_symlinks=True)
     assert code(g, "link/f.txt", "write") == "ESCAPES_ROOT"
-    os.symlink(root / "scenes", root / "ok_link")
+    _try_symlink(root / "scenes", root / "ok_link")
     assert g.check("ok_link/main.tscn", "read").name == "main.tscn"
 
 
@@ -121,12 +130,16 @@ def test_cannot_target_root_itself(root):
 def test_fuzz_nothing_escapes_the_root(root, tmp_path):
     g = PathGuard(root, mountpoints=())
     rng = random.Random(7)
-    toks = ["..", ".", "a", "scenes", "main.tscn", "", "/", "\\", ":", "%2e", "~", "\x00", "\n", " ", "C:", "res://",
-            "\u202e", "mnt", "CON", "-x", "....", "a.", "link"]
-    os.symlink(tmp_path / "outside_target", root / "link")
+    tokens = ["..", ".", "a", "scenes", "main.tscn", "", "/", "\\", ":", "%2e", "~", "\x00", "\n", " ", "C:", "res://",
+              "\u202e", "mnt", "CON", "-x", "....", "a.", "link"]
+    try:
+        os.symlink(tmp_path / "outside_target", root / "link")
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
     accepted = 0
     for _ in range(5000):
-        p = rng.choice(["", "/", "res://"]).join(["", ""]) + "/".join(rng.choice(toks) for _ in range(rng.randint(1, 5)))
+        p = rng.choice(["", "/", "res://"]).join(["", ""]) + "/".join(rng.choice(tokens) for _ in range(rng.randint(1, 5)))
         try:
             real = g.check(p, rng.choice(["read", "write", "delete"]))
         except PathError:
