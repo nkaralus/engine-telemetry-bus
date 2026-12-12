@@ -26,7 +26,7 @@ def test_aabb_3d_validation():
 
 def test_registry_sync_nodes():
     reg = Registry()
-    reg.add_subnet("10.1.1.0/24", world_bounds=AABB(0, 0, 1000, 1000, z=0, d=1000))
+    reg.add_subnet("10.1.1.0/24")
     nodes = reg.sync_nodes(
         "10.1.1.0/24",
         [
