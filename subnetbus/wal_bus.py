@@ -287,7 +287,66 @@ class SubnetBusWAL:
                     "INSERT INTO telemetry_events VALUES (NULL,?,?,?,?,0,?,?,?,?)",
                     (time.time(), self.worker_id, op_name, target_ip, gate, code, cur_rev, json.dumps(actions)),
                 )
-                return {"ok": False, "revision_id": cur_rev, "failed_gate": gate, "code": code, "rag_remediation": rag}
+                top_recipes = []
+                try:
+                    rows = conn.execute(
+                        "SELECT error_code, gate, rule_text, fix_formula, golden_packet_json "
+                        "FROM rag_recipes_fts WHERE rag_recipes_fts MATCH ? ORDER BY bm25(rag_recipes_fts) LIMIT 3",
+                        (f'"{code}" OR "{gate}"',),
+                    ).fetchall()
+                    top_recipes = [
+                        {
+                            "error_code": r["error_code"],
+                            "gate": r["gate"],
+                            "rule": r["rule_text"],
+                            "fix_formula": r["fix_formula"],
+                            "golden_example": json.loads(r["golden_packet_json"]),
+                        }
+                        for r in rows
+                    ]
+                except Exception:
+                    pass
+                scene_sha = meta["scene_sha256"] if "scene_sha256" in meta.keys() else ""
+                ticket_id = "tkt-" + hashlib.sha256(
+                    f"L2_GATE|{code}|{target_ip or ''}|{cur_rev}".encode("utf-8")
+                ).hexdigest()[:16]
+                shop_ticket = {
+                    "schema": "mule.shop_ticket/v1",
+                    "ticket_id": ticket_id,
+                    "state_anchor": {
+                        "engine": "engine-telemetry-bus",
+                        "base_revision": cur_rev,
+                        "scene_sha256": scene_sha,
+                        "model_fingerprint": "",
+                    },
+                    "fault": {
+                        "layer": "L2_GATE",
+                        "gate": gate,
+                        "code": code,
+                        "severity": "ERROR",
+                        "message": str(rag.get("rule") or code),
+                    },
+                    "locus": {
+                        "target_file": str(self.world_file),
+                        "node_ip": target_ip or "",
+                        "entity_or_bone": target_ip or "",
+                        "measured": extra.get("colliding_node") if extra else None,
+                        "expected_bound": None,
+                    },
+                    "remediation": {
+                        "computed_valid_patch": (extra or {}).get("computed_valid_patch") or rag.get("computed_valid_patch"),
+                        "top_rag_recipes": top_recipes[:3],
+                        "next_tool_hint": "bus_inspect" if code == "STALE_REVISION" else "bus_execute",
+                    },
+                }
+                return {
+                    "ok": False,
+                    "revision_id": cur_rev,
+                    "failed_gate": gate,
+                    "code": code,
+                    "rag_remediation": rag,
+                    "shop_ticket": shop_ticket,
+                }
 
             if base_revision != cur_rev:
                 return reject("OCC_LOCK", "STALE_REVISION", extra={"expected_revision": cur_rev})
