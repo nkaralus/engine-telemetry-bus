@@ -168,6 +168,59 @@ class SubnetBusWAL:
             "golden_example": json.loads(row["golden_packet_json"]),
         }
 
+    def lookup_top_recipes(self, query: str, limit: int = 3) -> list[dict]:
+        """Return up to `limit` (default 3) verified rag_recipes_fts fixes matching query."""
+        limit = max(1, min(int(limit), 10))
+        conn = self._get_db()
+        try:
+            rows = conn.execute(
+                "SELECT error_code, gate, rule_text, fix_formula, golden_packet_json "
+                "FROM rag_recipes_fts WHERE rag_recipes_fts MATCH ? ORDER BY bm25(rag_recipes_fts) LIMIT ?",
+                (query, limit),
+            ).fetchall()
+            out = []
+            for r in rows:
+                try:
+                    golden = json.loads(r["golden_packet_json"])
+                except Exception:
+                    golden = r["golden_packet_json"]
+                out.append({
+                    "error_code": r["error_code"],
+                    "gate": r["gate"],
+                    "rule": r["rule_text"],
+                    "fix_formula": r["fix_formula"],
+                    "golden_example": golden,
+                })
+            return out
+        except sqlite3.OperationalError:
+            return []
+        finally:
+            conn.close()
+
+    def upsert_rag_recipe(
+        self,
+        error_code: str,
+        gate: str,
+        rule_text: str,
+        fix_formula: str,
+        golden_packet_json: str,
+    ) -> None:
+        """Promote a verified Pure Steel recipe directly into rag_recipes_fts."""
+        conn = self._get_db()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM rag_recipes_fts WHERE error_code = ? AND gate = ?", (error_code, gate))
+            conn.execute(
+                "INSERT INTO rag_recipes_fts (error_code, gate, rule_text, fix_formula, golden_packet_json) VALUES (?, ?, ?, ?, ?)",
+                (error_code, gate, rule_text, fix_formula, golden_packet_json),
+            )
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+
     def _atomic_write_world(self, serialized: bytes) -> None:
         self.world_file.parent.mkdir(parents=True, exist_ok=True)
         real_parent = os.path.realpath(str(self.world_file.parent))
