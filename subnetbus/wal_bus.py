@@ -6,15 +6,20 @@ import sqlite3
 import time
 from pathlib import Path
 
+from .errors import BusError
+from .fsguard import PathError, lexical_segments
+from .geometry import AABB
+
+
+def _node_aabb(node: dict) -> AABB:
+    """Build a 2D or optional 3D `subnetbus.geometry.AABB` from a node/action dict."""
+    if node.get("z") is not None or node.get("d") is not None:
+        return AABB(node["x"], node["y"], node["w"], node["h"], node.get("z"), node.get("d"))
+    return AABB(node["x"], node["y"], node["w"], node["h"])
+
 
 def _aabb_overlap(a: dict, b: dict) -> bool:
-    eps = 1e-6
-    return not (
-        a["x"] + a["w"] <= b["x"] + eps
-        or b["x"] + b["w"] <= a["x"] + eps
-        or a["y"] + a["h"] <= b["y"] + eps
-        or b["y"] + b["h"] <= a["y"] + eps
-    )
+    return _node_aabb(a).intersects(_node_aabb(b))
 
 
 class SubnetBusWAL:
@@ -125,7 +130,7 @@ class SubnetBusWAL:
                         ),
                         (
                             "FSGUARD_PATH",
-                            "GI_1_BOUNDARY",
+                            "GI_2_ISOLATION",
                             "Relative traversal (..), symlinks, or paths outside canonical world_file are blocked.",
                             "Omit file_path; bus_execute writes exclusively via O_NOFOLLOW to registered WORLD_FILE.",
                             '{"op":"upsert_node","ip":"10.1.1.16","name":"%Node","x":64,"y":64,"w":32,"h":32,"solid":1}',
@@ -283,10 +288,11 @@ class SubnetBusWAL:
                 if extra:
                     rag.update(extra)
                 conn.execute("ROLLBACK")
-                conn.execute(
+                cur_ev = conn.execute(
                     "INSERT INTO telemetry_events VALUES (NULL,?,?,?,?,0,?,?,?,?)",
                     (time.time(), self.worker_id, op_name, target_ip, gate, code, cur_rev, json.dumps(actions)),
                 )
+                event_id = int(cur_ev.lastrowid) if cur_ev.lastrowid is not None else None
                 top_recipes = []
                 try:
                     rows = conn.execute(
@@ -342,6 +348,7 @@ class SubnetBusWAL:
                 return {
                     "ok": False,
                     "revision_id": cur_rev,
+                    "event_id": event_id,
                     "failed_gate": gate,
                     "code": code,
                     "rag_remediation": rag,
@@ -359,26 +366,34 @@ class SubnetBusWAL:
             }
 
             for idx, action in enumerate(actions):
-                raw_path = str(action.get("file_path", ""))
-                if ".." in raw_path or raw_path.startswith(("/", "\\")) or ":" in raw_path:
-                    return reject("GI_1_BOUNDARY", "FSGUARD_PATH", action.get("ip"), {"failed_index": idx})
+                if "file_path" in action and action["file_path"] is not None:
+                    fp = action["file_path"]
+                    if type(fp) is not str:
+                        return reject("GI_2_ISOLATION", "FSGUARD_PATH", action.get("ip"), {"failed_index": idx})
+                    if fp != "":
+                        try:
+                            lexical_segments(fp)
+                        except PathError:
+                            return reject("GI_2_ISOLATION", "FSGUARD_PATH", action.get("ip"), {"failed_index": idx})
 
                 ip_obj = ipaddress.ip_address(action["ip"])
                 if ip_obj not in self.allowed_subnet:
                     return reject("GI_2_ISOLATION", "SUBNET_ISOLATION", action.get("ip"), {"failed_index": idx})
                 if int(action["ip"].split(".")[-1]) < 10:
                     return reject("GI_1_BOUNDARY", "RESERVED_HOST", action.get("ip"), {"failed_index": idx})
-                if float(action["w"]) <= 0 or float(action["h"]) <= 0:
+                try:
+                    cand_box = _node_aabb(action)
+                except (BusError, KeyError, TypeError, ValueError):
                     return reject("GI_1_BOUNDARY", "INVALID_BOUNDS", action.get("ip"), {"failed_index": idx})
 
                 cand = {
                     "ip": action["ip"],
                     "name": action["name"],
                     "subnet": str(self.allowed_subnet),
-                    "x": float(action["x"]),
-                    "y": float(action["y"]),
-                    "w": float(action["w"]),
-                    "h": float(action["h"]),
+                    "x": cand_box.x,
+                    "y": cand_box.y,
+                    "w": cand_box.w,
+                    "h": cand_box.h,
                     "solid": int(action.get("solid", 1)),
                 }
                 if cand["solid"] == 1:
@@ -418,12 +433,13 @@ class SubnetBusWAL:
                 "UPDATE bus_meta SET revision_id=?, scene_sha256=?, updated_at=? WHERE id=1",
                 (new_rev, new_sha, time.time()),
             )
-            conn.execute(
+            cur_ev = conn.execute(
                 "INSERT INTO telemetry_events VALUES (NULL,?,?,?,?,1,'COMMIT','OK',?,?)",
                 (time.time(), self.worker_id, op_name, ",".join(c["ip"] for c in staged), new_rev, json.dumps(staged)),
             )
+            event_id = int(cur_ev.lastrowid) if cur_ev.lastrowid is not None else None
             conn.execute("COMMIT")
-            res = {"ok": True, "revision_id": new_rev, "scene_sha256": new_sha}
+            res = {"ok": True, "revision_id": new_rev, "event_id": event_id, "scene_sha256": new_sha}
             if op_name == "bus_execute" and len(staged) == 1:
                 res["committed_node"] = staged[0]
             else:
@@ -439,10 +455,11 @@ class SubnetBusWAL:
         conn = self._get_db()
         try:
             rev = conn.execute("SELECT revision_id FROM bus_meta WHERE id=1").fetchone()["revision_id"]
-            conn.execute(
+            cur_cp = conn.execute(
                 "INSERT INTO context_checkpoints VALUES (NULL,?,?,?,?,?,?)",
                 (time.time(), self.worker_id, packet_id, status, rev, json.dumps(summary)),
             )
-            return {"ok": True, "saved_checkpoint": packet_id, "revision_id": rev}
+            cp_id = int(cur_cp.lastrowid) if cur_cp.lastrowid is not None else None
+            return {"ok": True, "saved_checkpoint": packet_id, "checkpoint_id": cp_id, "revision_id": rev}
         finally:
             conn.close()
