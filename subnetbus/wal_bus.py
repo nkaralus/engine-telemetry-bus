@@ -232,7 +232,7 @@ class SubnetBusWAL:
         real_target = os.path.realpath(str(self.world_file))
         if os.path.commonpath([real_parent, real_target]) != real_parent:
             raise PermissionError(f"Symlink escape blocked: {real_target}")
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
         fd = os.open(real_target, flags, 0o644)
         try:
             os.write(fd, serialized)
@@ -355,7 +355,7 @@ class SubnetBusWAL:
                     "shop_ticket": shop_ticket,
                 }
 
-            if base_revision != cur_rev:
+            if type(base_revision) is not int or base_revision != cur_rev:
                 return reject("OCC_LOCK", "STALE_REVISION", extra={"expected_revision": cur_rev})
 
             staged: list[dict] = []
@@ -381,6 +381,9 @@ class SubnetBusWAL:
                     return reject("GI_2_ISOLATION", "SUBNET_ISOLATION", action.get("ip"), {"failed_index": idx})
                 if int(action["ip"].split(".")[-1]) < 10:
                     return reject("GI_1_BOUNDARY", "RESERVED_HOST", action.get("ip"), {"failed_index": idx})
+                solid = action.get("solid", 1)
+                if type(solid) is not int or solid not in (0, 1):
+                    return reject("GI_1_BOUNDARY", "INVALID_BOUNDS", action.get("ip"), {"failed_index": idx})
                 try:
                     cand_box = _node_aabb(action)
                 except (BusError, KeyError, TypeError, ValueError):
@@ -394,7 +397,7 @@ class SubnetBusWAL:
                     "y": cand_box.y,
                     "w": cand_box.w,
                     "h": cand_box.h,
-                    "solid": int(action.get("solid", 1)),
+                    "solid": solid,
                 }
                 if cand["solid"] == 1:
                     colliders = [

@@ -21,7 +21,7 @@ bus_inspect(subnet)
 ## 2. Windows 11 Setup & Installation
 
 ```powershell
-cd C:\Users\Nkara\engine-telemetry-bus
+cd <repo-path>
 pip install -e .[dev]
 pytest
 ```
@@ -40,7 +40,11 @@ powershell -ExecutionPolicy Bypass -File .\scripts\win_unlock_world.ps1
 
 ## 3. Antigravity & Claude Code MCP Wiring
 
-`subnetbus-mcp` is registered in `C:\Users\Nkara\.agy\mcp.json` and `C:\Users\Nkara\.gemini\antigravity-cli\mcp.json`:
+`subnetbus-mcp` is registered in the following client MCP configs:
+- `<user-home>\.agy\mcp.json`
+- `<user-home>\.gemini\antigravity-cli\mcp.json`
+- `<user-home>\.gemini\config\mcp_config.json`
+- `<user-home>\.claude.json`
 
 ```json
 {
@@ -48,11 +52,19 @@ powershell -ExecutionPolicy Bypass -File .\scripts\win_unlock_world.ps1
     "subnetbus-mcp": {
       "command": "python",
       "args": ["-m", "subnetbus.mcp_server"],
-      "cwd": "C:\\Users\\Nkara\\engine-telemetry-bus"
+      "cwd": "<repo-path>",
+      "env": {
+        "SUBNETBUS_DB": "<repo-path>\\data\\subnetbus_wal.sqlite",
+        "SUBNETBUS_WORLD_FILE": "<repo-path>\\data\\world_scene.json"
+      }
     }
   }
 }
 ```
+
+### Environment Variables (`.gemini` entry)
+- `SUBNETBUS_DB`: Path to the SQLite WAL database file used by `subnetbus-mcp`.
+- `SUBNETBUS_WORLD_FILE`: Path to the exported world state file written atomically on commit.
 
 ## 4. MCP Tool Reference
 
