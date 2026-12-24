@@ -1,6 +1,6 @@
 """subnetbus-mcp: MCP server over stdio (newline-delimited JSON-RPC 2.0), standard library only.
 
-Every tool error is one fixed-shape receipt: ok, failed_gate, code, rag_remediation.
+Every tool error is one fixed-shape receipt: ok, event_id, failed_gate, code, rag_remediation.
 """
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ _NODE = {
     "properties": {
         "ip": dict(_TEXT, description="Host .10-.254 inside the allowed /24."),
         "name": _TEXT,
-        "x": _NUMBER, "y": _NUMBER, "w": _NUMBER, "h": _NUMBER, "z": _NUMBER, "d": _NUMBER,
+        "x": _NUMBER, "y": _NUMBER, "w": _NUMBER, "h": _NUMBER,
         "solid": {"type": "integer", "enum": [0, 1], "default": 1},
         "file_path": {"type": "string", "description": "Traversal-checked only; never written to."},
     },
@@ -100,14 +100,14 @@ class Rejected(Exception):
         self.code, self.rule, self.fix, self.gate = code, rule, fix, gate
 
 
-def _receipt(tool: str | None, code: str, gate: str | None, rag: dict) -> dict:
+def _receipt(tool: str | None, code: str, gate: str | None, rag: dict, event_id: int | None = None) -> dict:
     fixed = {key: rag.get(key) for key in RAG_KEYS}
     fixed["gate"] = gate
     fixed["golden_example"] = {"name": tool, "arguments": EXAMPLES[tool]} if tool in EXAMPLES else None
     patch = fixed["computed_valid_patch"]
     if isinstance(patch, dict):  # "subnet" is added by the bus and is not part of the input schema
         fixed["computed_valid_patch"] = {k: v for k, v in patch.items() if k != "subnet"}
-    return {"ok": False, "failed_gate": gate, "code": code, "rag_remediation": fixed}
+    return {"ok": False, "event_id": event_id, "failed_gate": gate, "code": code, "rag_remediation": fixed}
 
 
 def _bad(field: str, expected: str) -> Rejected:
@@ -231,7 +231,9 @@ def call_tool(name, arguments) -> dict:
             "rule": "The bus could not complete the call.",
             "fix_formula": "Call bus_inspect, then check the server's stderr and database."})
     rag = result["rag_remediation"]
-    return _receipt(name, result["code"], result.get("failed_gate") or rag.get("gate"), rag)
+    raw_eid = result.get("event_id")
+    event_id = raw_eid if type(raw_eid) is int else None
+    return _receipt(name, result["code"], result.get("failed_gate") or rag.get("gate"), rag, event_id=event_id)
 
 
 # -- JSON-RPC ----------------------------------------------------------------

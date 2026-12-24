@@ -13,7 +13,7 @@ from subnetbus.wal_bus import SubnetBusWAL
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL_NAMES = {"bus_inspect", "bus_execute", "bus_execute_batch", "bus_checkpoint"}
-RECEIPT_KEYS = ["ok", "failed_gate", "code", "rag_remediation"]
+RECEIPT_KEYS = ["ok", "event_id", "failed_gate", "code", "rag_remediation"]
 RAG_KEYS = ["gate", "rule", "fix_formula", "golden_example", "computed_valid_patch", "failed_index", "expected_revision"]
 
 
@@ -112,6 +112,7 @@ def test_inspect_reads_committed_state_without_logging(tmp_path):
     ("bus_execute", {"base_revision": 1, "action": _node(w="10")}),
     ("bus_execute", {"base_revision": 1, "action": _node(ip="abc")}),
     ("bus_execute", {"base_revision": 1, "action": _node(extra=1)}),
+    ("bus_execute", {"base_revision": 1, "action": _node(z=1, d=2)}),
     ("bus_execute", {"base_revision": 1, "action": {"ip": "10.1.1.10", "x": 0, "y": 0, "w": 1, "h": 1}}),
     ("bus_execute_batch", {"base_revision": 1, "actions": []}),
     ("bus_execute_batch", {"base_revision": 1, "actions": [_node(), 5]}),
@@ -142,8 +143,10 @@ def test_gate_rejections_use_the_fixed_receipt(tmp_path):
     )
     assert not first[0] and first[1]["ok"]
     _assert_receipt(*stale, "STALE_REVISION")
+    assert type(stale[1]["event_id"]) is int
     assert stale[1]["rag_remediation"]["expected_revision"] == 2
     _assert_receipt(*overlap, "SOLID_OVERLAP")
+    assert type(overlap[1]["event_id"]) is int
     assert overlap[1]["failed_gate"] == "GI_3_SAFETY"
     assert str(tmp_path) not in json.dumps(overlap[1])
     patch = overlap[1]["rag_remediation"]["computed_valid_patch"]
